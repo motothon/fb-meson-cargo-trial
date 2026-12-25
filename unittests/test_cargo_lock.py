@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import tempfile
 import textwrap
@@ -12,7 +13,7 @@ import typing as T
 import unittest
 from unittest import mock
 
-from mesonbuild.cargo.interpreter import _dependency_name, _parse_git_url, load_cargo_lock
+from mesonbuild.cargo.interpreter import Interpreter, _dependency_name, _parse_git_url, load_cargo_lock
 from mesonbuild.mesonlib import MesonException
 from mesonbuild.wrap.wrap import Resolver, WrapException
 
@@ -54,6 +55,8 @@ class ParseGitUrlTest(unittest.TestCase):
             ('https://example.com/org/repo', 'main', 'git+https://example.com/org/repo?branch=main'),
             ('https://example.com/org/repo', 'feat/x', 'git+https://example.com/org/repo?branch=feat/x'),
             ('https://example.com/org/repo', 'feat/x', 'git+https://example.com/org/repo?branch=feat%2Fx'),
+            ('https://example.com/org/repo', 'a+b', 'git+https://example.com/org/repo?branch=a+b'),
+            ('https://example.com/org/repo', 'a+b', 'git+https://example.com/org/repo?branch=a%2Bb'),
             # The interpreter only knows about the branch when looking up a dependency.
             ('https://example.com/org/repo', None, 'git+https://example.com/org/repo?tag=v1.0'),
             ('https://example.com/org/repo', None, f'git+https://example.com/org/repo?rev={SHA1[:7]}'),
@@ -229,6 +232,57 @@ class LoadCargoLockTest(CargoLockTestBase):
         self.assertEqual(lock.wraps['repo'].get('revision'), SHA1)
         self.assertNotIn('bar-1-rs', lock.wraps['repo'].provided_deps)
 
+    def test_same_crate_from_registry_and_git(self) -> None:
+        registry = f'''
+[[package]]
+name = "foo"
+version = "1.0.0"
+source = "{CRATES_IO}"
+checksum = "a"
+'''
+        git = f'''
+[[package]]
+name = "foo"
+version = "1.1.0"
+source = "git+https://example.com/org/fork#{SHA1}"
+'''
+        for contents in (registry + git, git + registry):
+            with self.subTest(contents=contents), \
+                    mock.patch('mesonbuild.cargo.interpreter.mlog.warning') as warning:
+                lock = self.load(contents)
+                warning.assert_called_once()
+                resolver = Resolver(self.dir, 'subprojects')
+                resolver.merge_wraps(lock.wraps)
+                self.assertEqual(resolver.find_dep_provider('foo-1-rs')[0], 'foo-1-rs')
+                self.assertEqual(resolver.find_dep_provider('fork')[0], 'fork')
+
+    def test_same_crate_from_two_branches(self) -> None:
+        with mock.patch('mesonbuild.cargo.interpreter.mlog.warning') as warning:
+            lock = self.load(''.join(f'''
+[[package]]
+name = "foo"
+version = "1.0.0"
+source = "git+https://example.com/org/repo?branch={b}#{SHA1}"
+''' for b in ('a', 'b')))
+        warning.assert_called_once()
+        resolver = Resolver(self.dir, 'subprojects')
+        resolver.merge_wraps(lock.wraps)
+        self.assertEqual(resolver.find_dep_provider('foo-1-rs')[0], 'repo-a')
+        self.assertEqual(resolver.find_dep_provider('repo-b')[0], 'repo-b')
+
+    def test_versions_sharing_an_api_warn(self) -> None:
+        # 0.0.1 and 0.0.2 are incompatible, but have the same dependency name
+        with mock.patch('mesonbuild.cargo.interpreter.mlog.warning') as warning:
+            lock = self.load(''.join(f'''
+[[package]]
+name = "foo"
+version = "{v}"
+source = "{CRATES_IO}"
+checksum = "{v}"
+''' for v in ('0.0.1', '0.0.2')))
+        warning.assert_called_once()
+        self.assertEqual(lock.wraps['foo-0-rs'].get('source_hash'), '0.0.2')
+
     def test_unsupported_source_warns_and_continues(self) -> None:
         with mock.patch('mesonbuild.cargo.interpreter.mlog.warning') as warning:
             lock = self.load(f'''\
@@ -274,6 +328,31 @@ class CargoLockResolverTest(CargoLockTestBase):
         self.assertEqual(resolver.find_dep_provider(_dependency_name('foo', '1')), ('foo-1-rs', None))
         self.assertNotIn('foo-1.0.0', resolver.wraps)
 
+    def test_existing_wrap_takes_precedence(self) -> None:
+        """A crate that already has a wrap must not break loading Cargo.lock."""
+        os.makedirs(self.subprojects)
+        with open(os.path.join(self.subprojects, 'foo-1-rs.wrap'), 'w', encoding='utf-8') as f:
+            f.write('[wrap-file]\nmethod = cargo\n')
+        self.write(f'''
+[[package]]
+name = "foo"
+version = "1.0.0"
+source = "git+https://example.com/org/repo#{SHA1}"
+[[package]]
+name = "bar"
+version = "1.0.0"
+source = "git+https://example.com/org/repo#{SHA1}"
+''')
+        resolver = Resolver(self.dir, 'subprojects')
+        env = mock.Mock(wrap_resolver=resolver)
+        env.get_source_dir.return_value = self.dir
+        interp = Interpreter(env, '', 'subprojects')
+        self.assertEqual(interp.get_build_def_files(), [self.filename])
+        self.assertEqual(resolver.find_dep_provider('foo-1-rs')[0], 'foo-1-rs')
+        self.assertEqual(resolver.find_dep_provider('bar-1-rs')[0], 'repo')
+        self.assertEqual(resolver.find_dep_provider('repo')[0], 'repo')
+
+    @unittest.skipUnless(shutil.which('git'), 'git not found')
     def test_git_checkout(self) -> None:
         self.repo = os.path.join(self.dir, 'upstream', 'repo')
         os.makedirs(self.repo)

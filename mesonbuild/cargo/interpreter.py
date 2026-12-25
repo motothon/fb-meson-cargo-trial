@@ -221,6 +221,11 @@ class Interpreter:
         subprojects_dir = os.path.join(self.environment.get_source_dir(), subprojects_dir)
         self.cargolock = load_cargo_lock(filename, subprojects_dir)
         if self.cargolock:
+            # Existing wraps have precedence, like they do for wraps with the same name.
+            for wrap in self.cargolock.wraps.values():
+                for name in list(wrap.provided_deps):
+                    if name != wrap.name.lower() and name in self.environment.wrap_resolver.provided_deps:
+                        del wrap.provided_deps[name]
             self.environment.wrap_resolver.merge_wraps(self.cargolock.wraps)
             self.build_def_files.append(filename)
 
@@ -809,7 +814,9 @@ def _parse_git_url(url: str, branch: T.Optional[str] = None) -> T.Tuple[str, str
     if url.startswith('git+'):
         url = url[len('git+'):]
     parts = urllib.parse.urlparse(url)
-    branch = urllib.parse.parse_qs(parts.query).get('branch', [branch])[0]
+    # Cargo does not use `+` for spaces, and old lock files do not encode it.
+    query = urllib.parse.parse_qs(parts.query.replace('+', '%2B'))
+    branch = query.get('branch', [branch])[0]
     revision = parts.fragment or branch or 'HEAD'
     directory = pathlib.PurePosixPath(parts.path).name
     if directory.endswith('.git'):
@@ -835,6 +842,7 @@ def load_cargo_lock(filename: str, subproject_dir: str) -> T.Optional[CargoLock]
     raw_cargolock = T.cast('raw.CargoLock', load_toml(filename))
     cargolock = CargoLock.from_raw(raw_cargolock)
     wraps = cargolock.wraps
+    git_packages: T.List[T.Tuple[CargoLockPackage, PackageDefinition]] = []
     for package in cargolock.package:
         source = package.source
         if source is None:
@@ -853,6 +861,10 @@ def load_cargo_lock(filename: str, subproject_dir: str) -> T.Optional[CargoLock]
                 cargolock.metadata.get(f'checksum {package.name} {package.version} ({source})')
             if checksum:
                 values['source_hash'] = checksum
+            if package.subproject in wraps:
+                # Cargo considers all 0.0.x versions incompatible, but they share the same name.
+                mlog.warning(f'Cargo.lock has multiple versions of {package.subproject}, using {package.version}.',
+                             fatal=False)
             wraps[package.subproject] = PackageDefinition.from_values(
                 package.subproject, subproject_dir, 'file', values)
         elif source.startswith('git+'):
@@ -870,10 +882,21 @@ def load_cargo_lock(filename: str, subproject_dir: str) -> T.Optional[CargoLock]
                              f'subproject directory {directory} is already used by another source.',
                              fatal=False)
                 continue
-            # A repository can contain multiple packages. Dependency names are
-            # looked up in lower case.
-            wrap.provided_deps[package.subproject.lower()] = None
+            git_packages.append((package, wrap))
         else:
             mlog.warning(f'Unsupported source URL for Cargo package {package.name} {package.version}: {source}',
                          fatal=False)
+
+    # A git repository can contain multiple packages, its wrap provides all of
+    # them. Only one wrap can provide a name, the others can still be found by
+    # their git URL. Names are looked up in lower case.
+    provided = {name for wrap in wraps.values() for name in wrap.provided_deps}
+    for package, wrap in git_packages:
+        name = package.subproject.lower()
+        if name in provided:
+            mlog.warning(f'Cargo.lock has multiple sources for {package.subproject}, not using {package.source} by default.',
+                         fatal=False)
+            continue
+        provided.add(name)
+        wrap.provided_deps[name] = None
     return cargolock
