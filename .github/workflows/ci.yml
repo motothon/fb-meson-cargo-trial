@@ -75,6 +75,10 @@ jobs:
             echo "mutmut finished without statistics" | tee -a artifacts/mutmut.log
             status=1
           fi
+          if [ "$status" -eq 0 ] && grep -q ': not checked$' artifacts/mutmut-results.txt; then
+            echo "mutmut finished but left mutants unchecked" | tee -a artifacts/mutmut.log
+            status=1
+          fi
           echo "exit_code=$status" >> "$GITHUB_OUTPUT"
           exit "$status"
 
@@ -138,7 +142,7 @@ jobs:
           detected = s["killed"] + s["timeout"]
           print("- スコアは参考値（合格条件ではない）")
           if tested:
-              print(f"- テストが通る変異の検出率: {detected}/{tested} ({detected / tested:.1%})")
+              print(f"- テストが実行する変異の検出率: {detected}/{tested} ({detected / tested:.1%})")
           print(f"- 変異の総数: {total}")
           print()
           print("| 結果 | 件数 |")
