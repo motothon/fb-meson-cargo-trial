@@ -14,6 +14,8 @@
 ## 改善ログ
 - 完了時の改善ログは `~/.claude/self-improve/improvement-log.tsv`（`self-improve` スキル）に従う。
 
+- PR の検証レポート・コードツアーは GitHub の Pull Request Artifacts（PR の Artifacts タブ）へ .md / .html で公開する（CI の自動公開、または `gh pr-artifact publish` / `PUT /repos/{owner}/{repo}/pulls/{pr_number}/artifacts/{name}`）。
+
 ---
 
 # グローバル共通ルール（全プロジェクト共通）

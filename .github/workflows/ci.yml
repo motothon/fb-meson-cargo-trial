@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: write
 
 jobs:
   test:
@@ -164,6 +165,73 @@ jobs:
               echo '```'
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish Pull Request Artifacts (PR Artifacts tab)
+        if: always() && github.event_name == 'pull_request' && matrix.python-version == '3.11'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          COMMIT_SHA: ${{ github.event.pull_request.head.sha }}
+          PYTEST_EXIT: ${{ steps.pytest.outputs.exit_code }}
+        run: |
+          python3 - <<'PY'
+          import html, json, os, pathlib, subprocess
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          pr = os.environ["PR_NUMBER"]
+          sha = os.environ["COMMIT_SHA"][:7]
+          rc = os.environ.get("PYTEST_EXIT", "?")
+          status = "PASS" if rc == "0" else f"FAIL (exit={rc})"
+          pytest_log = pathlib.Path("artifacts/pytest.log").read_text(errors="replace") if pathlib.Path("artifacts/pytest.log").exists() else "(no pytest.log)"
+          tail_lines = "\n".join(pytest_log.splitlines()[-25:])
+          mut_text = pathlib.Path("artifacts/mutmut-results.txt").read_text(errors="replace")[:2000] if pathlib.Path("artifacts/mutmut-results.txt").exists() else "(mutmut 未実行または出力なし)"
+
+          md_body = f"""# CI Verification Report (`{sha}`)
+
+          - **Result**: `{status}`
+          - **Python**: `3.11` (matrix 3.10 / 3.11 / 3.12)
+          - **Commit**: `{sha}`
+
+          ## pytest tail
+          ```text
+          {tail_lines}
+          ```
+
+          ## Mutation test summary
+          ```text
+          {mut_text}
+          ```
+          """
+
+          html_body = f"""<!doctype html>
+          <html lang="ja"><head><meta charset="utf-8"><title>CI Report {sha}</title>
+          <style>
+            body {{ font-family: system-ui, sans-serif; padding: 16px; color: #1f2328; }}
+            .badge {{ display:inline-block; padding:4px 10px; border-radius:999px; font-weight:600; color:#fff; background:{'#1a7f37' if rc=='0' else '#cf222e'}; }}
+            pre {{ background:#f6f8fa; padding:12px; border-radius:8px; overflow:auto; font-size:12px; }}
+          </style></head><body>
+          <h1>CI Verification Report (<code>{html.escape(sha)}</code>)</h1>
+          <p><span class="badge">{html.escape(status)}</span></p>
+          <h2>pytest tail</h2><pre>{html.escape(tail_lines)}</pre>
+          <h2>Mutation test summary</h2><pre>{html.escape(mut_text)}</pre>
+          </body></html>"""
+
+          for name, ptype, body in [
+              ("ci-verification-report", "generic", md_body),
+              ("ci-verification-html", "embedded_html", html_body),
+          ]:
+              payload = json.dumps({"type": ptype, "body": body})
+              proc = subprocess.run(
+                  ["gh", "api", "--method", "PUT",
+                   "-H", "Accept: application/vnd.github+json",
+                   "-H", "X-GitHub-Api-Version: 2022-11-28",
+                   f"repos/{repo}/pulls/{pr}/artifacts/{name}",
+                   "--input", "-"],
+                  input=payload, text=True, capture_output=True
+              )
+              print(f"[{name}] rc={proc.returncode} stderr={proc.stderr.strip()[:200]}")
+          PY
 
       - name: Upload artifacts
         if: always()

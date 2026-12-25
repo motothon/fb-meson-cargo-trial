@@ -343,8 +343,6 @@ class PackageDefinition:
                 file.write(self.wrapfile_hash + '\n')
 
 
-
-
 def get_directory(subdir_root: str, packagename: str) -> str:
     fname = os.path.join(subdir_root, packagename + '.wrap')
     if os.path.isfile(fname):
