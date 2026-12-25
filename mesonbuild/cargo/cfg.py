@@ -25,7 +25,6 @@ import dataclasses
 import enum
 import typing as T
 
-
 from ..mesonlib import MesonBugException
 
 if T.TYPE_CHECKING:
@@ -185,14 +184,19 @@ def _parse(ast: _LEX_STREAM_AH) -> IR:
         args: T.List[IR] = []
         (token, value), n_stream = next(ast)
         assert token is TokenType.LPAREN
-        if n_stream and n_stream[0] == TokenType.RPAREN:
+        if n_stream and n_stream[0] is TokenType.RPAREN:
+            next(ast)
             return type_(args)
         while True:
             args.append(_parse(ast))
-            (token, value), _ = next(ast)
+            (token, value), n_stream = next(ast)
             if token is TokenType.RPAREN:
                 break
             assert token is TokenType.COMMA
+            if n_stream and n_stream[0] is TokenType.RPAREN:
+                # Trailing comma
+                next(ast)
+                break
         return type_(args)
     elif token in {TokenType.NOT, TokenType.CFG}:
         is_not = token is TokenType.NOT
@@ -206,14 +210,16 @@ def _parse(ast: _LEX_STREAM_AH) -> IR:
         raise MesonBugException(f'Unhandled Cargo token:{token} {value}')
 
 
+def parse(ast: _LEX_STREAM) -> IR:
+    """Parse the tokenized list into an IR tree.
 
-
-
-
-
-
-
-
+    :param ast: An iterable of Tokens
+    :return: The root of the IR tree
+    """
+    stream = lookahead(ast)
+    ir = _parse(stream)
+    assert next(stream, None) is None, 'Unexpected tokens after the cfg expression'
+    return ir
 
 
 def _eval_cfg(ir: IR, cfgs: T.Dict[str, str]) -> bool:
@@ -230,3 +236,12 @@ def _eval_cfg(ir: IR, cfgs: T.Dict[str, str]) -> bool:
     else:
         raise MesonBugException(f'Unhandled Cargo cfg IR: {ir}')
 
+
+def eval_cfg(raw: str, cfgs: T.Dict[str, str]) -> bool:
+    """Evaluate a cfg() expression.
+
+    :param raw: The raw cfg() expression
+    :param cfgs: The configuration values that are set
+    :return: Whether the expression is true for the configuration
+    """
+    return _eval_cfg(parse(lexer(raw)), cfgs)

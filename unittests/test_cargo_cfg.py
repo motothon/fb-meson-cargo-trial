@@ -54,7 +54,7 @@ class CargoCfgParseTest(unittest.TestCase):
         cases = [
             ('', StopIteration),
             ('all(unix', StopIteration),
-            ('not', StopIteration),
+            ('not(', StopIteration),
             ('target_arch =', StopIteration),
             ('not unix', AssertionError),
             ('all unix', AssertionError),
