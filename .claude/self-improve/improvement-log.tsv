@@ -1,1 +1,2 @@
 date	project	task	rounds	fp_count	fn_count	cause_tag	stage	action_tier	summary
+2026-12-25	fb-meson-cargo-trial	Wave 2 manifest.py	1	0	1	unverified-guess	implementation	none	依存先の変換結果の形を仕様の該当節で確かめずに期待値を書き、結合時にテスト2件を修正。マスク跡の末尾改行なしはローカルで見逃しCIのlintで検出
