@@ -18,9 +18,9 @@ import collections
 import urllib.parse
 import typing as T
 
-from . import builder, version
-
-
+from . import builder
+from .cfg import eval_cfg
+from .toml import load_toml
 from .manifest import Manifest, CargoLock, CargoLockPackage, Workspace, fixup_meson_varname
 from ..mesonlib import is_parent_path, MesonException, MachineChoice, version_compare
 from .. import coredata, mlog
@@ -37,8 +37,12 @@ if T.TYPE_CHECKING:
     from typing_extensions import Literal
 
 
+CRATES_IO_SOURCE = 'registry+https://github.com/rust-lang/crates.io-index'
 
 
+def _dependency_name(package_name: str, api: str, suffix: str = '-rs') -> str:
+    """Name used to override and look up the dependency of a Cargo package."""
+    return f'{package_name}-{api}{suffix}'
 
 
 def _dependency_varname(dep: Dependency) -> str:
@@ -791,62 +795,85 @@ class Interpreter:
         ]
 
 
+def _parse_git_url(url: str, branch: T.Optional[str] = None) -> T.Tuple[str, str, str]:
+    """Split a Cargo git source into what is needed to describe it as a wrap.
+
+    :param url: the `git` value of a Cargo.toml dependency, or the `source` value
+        of a Cargo.lock package.
+    :param branch: the `branch` value of a Cargo.toml dependency. In Cargo.lock it
+        is part of the URL.
+    :return: the URL to clone, the revision to checkout, and the subproject
+        directory. The directory is the same for a dependency in Cargo.toml and
+        for the matching package in Cargo.lock.
+    """
+    if url.startswith('git+'):
+        url = url[len('git+'):]
+    parts = urllib.parse.urlparse(url)
+    branch = urllib.parse.parse_qs(parts.query).get('branch', [branch])[0]
+    revision = parts.fragment or branch or 'HEAD'
+    directory = pathlib.PurePosixPath(parts.path).name
+    if directory.endswith('.git'):
+        directory = directory[:-len('.git')]
+    if branch:
+        # The same repository can be used with multiple branches. A wrap
+        # directory must be a name and not a path.
+        directory += '-' + branch.replace('/', '-')
+    url = urllib.parse.urlunparse(parts._replace(query='', fragment=''))
+    return url, revision, directory
 
 
+def load_cargo_lock(filename: str, subproject_dir: str) -> T.Optional[CargoLock]:
+    """Load Cargo.lock and convert its packages into wrap definitions.
 
+    :param filename: path to the Cargo.lock file
+    :param subproject_dir: directory where the wraps place their subproject
+    :return: the parsed file, or None if it does not exist
+    """
+    if not os.path.exists(filename):
+        return None
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+    raw_cargolock = T.cast('raw.CargoLock', load_toml(filename))
+    cargolock = CargoLock.from_raw(raw_cargolock)
+    wraps = cargolock.wraps
+    for package in cargolock.package:
+        source = package.source
+        if source is None:
+            # This is the project's own package, or one of its path dependencies.
+            continue
+        if source == CRATES_IO_SOURCE:
+            basename = f'{package.name}-{package.version}'
+            values = {
+                'directory': basename,
+                'source_url': f'https://crates.io/api/v1/crates/{package.name}/{package.version}/download',
+                'source_filename': f'{basename}.tar.gz',
+                'method': 'cargo',
+            }
+            # Version 1 of the format has all checksums in the metadata table.
+            checksum = package.checksum or \
+                cargolock.metadata.get(f'checksum {package.name} {package.version} ({source})')
+            if checksum:
+                values['source_hash'] = checksum
+            wraps[package.subproject] = PackageDefinition.from_values(
+                package.subproject, subproject_dir, 'file', values)
+        elif source.startswith('git+'):
+            url, revision, directory = _parse_git_url(source)
+            wrap = wraps.get(directory)
+            if wrap is None:
+                wrap = wraps[directory] = PackageDefinition.from_values(directory, subproject_dir, 'git', {
+                    'directory': directory,
+                    'url': url,
+                    'revision': revision,
+                    'method': 'cargo',
+                })
+            elif wrap.values.get('url') != url or wrap.values.get('revision') != revision:
+                mlog.warning(f'Cargo package {package.name} {package.version} from {source} is ignored:',
+                             f'subproject directory {directory} is already used by another source.',
+                             fatal=False)
+                continue
+            # A repository can contain multiple packages. Dependency names are
+            # looked up in lower case.
+            wrap.provided_deps[package.subproject.lower()] = None
+        else:
+            mlog.warning(f'Unsupported source URL for Cargo package {package.name} {package.version}: {source}',
+                         fatal=False)
+    return cargolock
