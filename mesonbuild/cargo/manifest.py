@@ -260,9 +260,9 @@ class Dependency:
     default_features: bool = True
     features: T.List[str] = dataclasses.field(default_factory=list)
 
-
-
-
+    @lazy_property
+    def meson_version(self) -> T.List[str]:
+        return version.convert(self.version)
 
     @lazy_property
     def api(self) -> str:
@@ -453,23 +453,26 @@ class Lint:
         lints_final.sort(key=lambda x: x.priority)
         return lints_final
 
+    def to_arguments(self, check_cfg: bool) -> T.List[str]:
+        """Convert this lint to rustc command line arguments.
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+        :param check_cfg: whether rustc supports --check-cfg
+        """
+        if self.level == 'deny':
+            flag = '-D'
+        elif self.level == 'allow':
+            flag = '-A'
+        elif self.level == 'warn':
+            flag = '-W'
+        elif self.level == 'forbid':
+            flag = '-F'
+        else:
+            raise MesonException(f'Invalid level {self.level!r} for lint {self.name}')
+        args = [flag, self.name]
+        if check_cfg and self.check_cfg:
+            for cfg in self.check_cfg:
+                args.extend(['--check-cfg', cfg])
+        return args
 
 
 @dataclasses.dataclass
@@ -504,9 +507,10 @@ class Manifest:
     def __post_init__(self) -> None:
         self.features.setdefault('default', [])
 
-
-
-
+    @lazy_property
+    def system_dependencies(self) -> T.Dict[str, SystemDependency]:
+        return {k: SystemDependency.from_raw(k, v)
+                for k, v in self.package.metadata.get('system-deps', {}).items()}
 
     @classmethod
     def from_raw(cls, raw: raw.Manifest, path: str, workspace: T.Optional[Workspace] = None, member_path: str = '') -> Self:
@@ -555,13 +559,11 @@ class Workspace:
     # A workspace can also have a root package.
     root_package: T.Optional[Manifest] = None
 
-
-
-
-
-
-
-
+    @lazy_property
+    def inheritable(self) -> T.Dict[str, object]:
+        # The package and dependencies tables are inherited field by field,
+        # not as whole tables, so they do not belong here.
+        return {'lints': self.lints}
 
     @classmethod
     def from_raw(cls, raw: raw.Manifest, path: str) -> Self:
@@ -584,9 +586,9 @@ class CargoLockPackage:
     checksum: T.Optional[str] = None
     dependencies: T.List[str] = dataclasses.field(default_factory=list)
 
-
-
-
+    @lazy_property
+    def api(self) -> str:
+        return version.api(self.version)
 
     @lazy_property
     def subproject(self) -> str:
