@@ -64,7 +64,7 @@ jobs:
         if: matrix.python-version == '3.11' && steps.pytest.outputs.exit_code == '0'
         run: |
           set +e
-          { pip install "mutmut==3.10.0" && timeout 900 mutmut run; } > artifacts/mutmut.log 2>&1
+          { pip install -q "mutmut==3.10.0" && timeout 900 mutmut run; } > artifacts/mutmut.log 2>&1
           status=$?
           mutmut results > artifacts/mutmut-results.txt 2>&1
           mutmut export-cicd-stats
