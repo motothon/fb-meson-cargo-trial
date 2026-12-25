@@ -1,1 +1,2 @@
 date	project	task	rounds	fp_count	fn_count	cause_tag	stage	action_tier	summary
+2026-12-25	fb-meson-cargo-trial	mutation-ci	1	0	0	config-sync	review	Tier 1	mutmut 3.10.0 に無いオプションを CI が渡し、失敗も成功扱いだった。設定を setup.cfg に移し、版を固定し、ツール失敗と未評価の残りでジョブを落とすようにした
