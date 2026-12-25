@@ -283,6 +283,22 @@ checksum = "{v}"
         warning.assert_called_once()
         self.assertEqual(lock.wraps['foo-0-rs'].get('source_hash'), '0.0.2')
 
+    def test_git_directories_differing_only_in_case(self) -> None:
+        with mock.patch('mesonbuild.cargo.interpreter.mlog.warning') as warning:
+            lock = self.load(f'''
+[[package]]
+name = "foo"
+version = "1.0.0"
+source = "git+https://example.com/a/repo#{SHA1}"
+[[package]]
+name = "bar"
+version = "1.0.0"
+source = "git+https://example.com/b/Repo#{SHA1}"
+''')
+        warning.assert_called_once()
+        self.assertEqual(list(lock.wraps), ['repo'])
+        Resolver(self.dir, 'subprojects').merge_wraps(lock.wraps)
+
     def test_unsupported_source_warns_and_continues(self) -> None:
         with mock.patch('mesonbuild.cargo.interpreter.mlog.warning') as warning:
             lock = self.load(f'''\
@@ -312,6 +328,12 @@ class CargoLockResolverTest(CargoLockTestBase):
             ['git', '-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', *args],
             cwd=self.repo, check=True, stdout=subprocess.PIPE, universal_newlines=True).stdout.strip()
 
+    def interpret_lock(self, contents: str) -> Interpreter:
+        self.write(contents)
+        env = mock.Mock(wrap_resolver=Resolver(self.dir, 'subprojects'), source_dir=self.dir)
+        env.get_source_dir.return_value = self.dir
+        return Interpreter(env, '', 'subprojects')
+
     def test_registry_lookup(self) -> None:
         # A previous download leaves a directory that no .wrap file describes
         os.makedirs(os.path.join(self.subprojects, 'foo-1.0.0'))
@@ -333,7 +355,7 @@ class CargoLockResolverTest(CargoLockTestBase):
         os.makedirs(self.subprojects)
         with open(os.path.join(self.subprojects, 'foo-1-rs.wrap'), 'w', encoding='utf-8') as f:
             f.write('[wrap-file]\nmethod = cargo\n')
-        self.write(f'''
+        interp = self.interpret_lock(f'''
 [[package]]
 name = "foo"
 version = "1.0.0"
@@ -343,14 +365,50 @@ name = "bar"
 version = "1.0.0"
 source = "git+https://example.com/org/repo#{SHA1}"
 ''')
-        resolver = Resolver(self.dir, 'subprojects')
-        env = mock.Mock(wrap_resolver=resolver)
-        env.get_source_dir.return_value = self.dir
-        interp = Interpreter(env, '', 'subprojects')
+        resolver = interp.environment.wrap_resolver
         self.assertEqual(interp.get_build_def_files(), [self.filename])
         self.assertEqual(resolver.find_dep_provider('foo-1-rs')[0], 'foo-1-rs')
         self.assertEqual(resolver.find_dep_provider('bar-1-rs')[0], 'repo')
         self.assertEqual(resolver.find_dep_provider('repo')[0], 'repo')
+
+    def test_existing_wrap_with_another_name_takes_precedence(self) -> None:
+        os.makedirs(self.subprojects)
+        with open(os.path.join(self.subprojects, 'mine.wrap'), 'w', encoding='utf-8') as f:
+            f.write('[wrap-file]\nmethod = cargo\n[provide]\ndependency_names = foo-1-rs\n')
+        resolver = self.interpret_lock(f'''
+[[package]]
+name = "foo"
+version = "1.0.0"
+source = "{CRATES_IO}"
+checksum = "a"
+''').environment.wrap_resolver
+        self.assertEqual(resolver.find_dep_provider('foo-1-rs')[0], 'mine')
+        self.assertNotIn('foo-1-rs', resolver.wraps)
+
+    def test_downloaded_git_directory_is_replaced(self) -> None:
+        os.makedirs(os.path.join(self.subprojects, 'repo'))
+        resolver = self.interpret_lock(f'''
+[[package]]
+name = "foo"
+version = "1.0.0"
+source = "git+https://example.com/org/repo#{SHA1}"
+''').environment.wrap_resolver
+        self.assertEqual(resolver.wraps['repo'].type, 'git')
+        self.assertEqual(resolver.find_dep_provider('foo-1-rs')[0], 'repo')
+
+    def test_package_missing_from_subproject(self) -> None:
+        """E.g. because another repository uses the same directory."""
+        os.makedirs(os.path.join(self.subprojects, 'repo'))
+        with open(os.path.join(self.subprojects, 'repo', 'Cargo.toml'), 'w', encoding='utf-8') as f:
+            f.write('[package]\nname = "foo"\nversion = "1.0.0"\n')
+        interp = self.interpret_lock(f'''
+[[package]]
+name = "foo"
+version = "1.0.0"
+source = "git+https://example.com/org/repo#{SHA1}"
+''')
+        with self.assertRaisesRegex(MesonException, "'bar' not found in .*repo"):
+            interp._fetch_package_from_subproject('bar', 'repo')
 
     @unittest.skipUnless(shutil.which('git'), 'git not found')
     def test_git_checkout(self) -> None:

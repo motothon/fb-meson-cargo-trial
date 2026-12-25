@@ -221,13 +221,23 @@ class Interpreter:
         subprojects_dir = os.path.join(self.environment.get_source_dir(), subprojects_dir)
         self.cargolock = load_cargo_lock(filename, subprojects_dir)
         if self.cargolock:
-            # Existing wraps have precedence, like they do for wraps with the same name.
-            for wrap in self.cargolock.wraps.values():
-                for name in list(wrap.provided_deps):
-                    if name != wrap.name.lower() and name in self.environment.wrap_resolver.provided_deps:
-                        del wrap.provided_deps[name]
-            self.environment.wrap_resolver.merge_wraps(self.cargolock.wraps)
+            self._merge_cargo_lock_wraps(self.cargolock.wraps)
             self.build_def_files.append(filename)
+
+    def _merge_cargo_lock_wraps(self, wraps: T.Dict[str, PackageDefinition]) -> None:
+        """Add wraps from Cargo.lock for everything that does not have a wrap yet."""
+        resolver = self.environment.wrap_resolver
+        new_wraps: T.Dict[str, PackageDefinition] = {}
+        for key, wrap in wraps.items():
+            own_name = wrap.name.lower()
+            provider = resolver.provided_deps.get(own_name)
+            if provider and provider.name != wrap.name:
+                continue
+            for name in list(wrap.provided_deps):
+                if name != own_name and name in resolver.provided_deps:
+                    del wrap.provided_deps[name]
+            new_wraps[key] = wrap
+        resolver.merge_wraps(new_wraps)
 
     def get_build_def_files(self) -> T.List[str]:
         return self.build_def_files
@@ -418,7 +428,9 @@ class Interpreter:
             self.environment.wrap_resolver.wraps[subp_name].type is not None
 
         ws = self._get_workspace(manifest, subdir, downloaded=downloaded)
-        member = ws.packages_to_member[package_name]
+        member = ws.packages_to_member.get(package_name)
+        if member is None:
+            raise MesonException(f'Cargo package {package_name!r} not found in {subdir}.')
         pkg = self._require_workspace_member(ws, member)
         return pkg
 
@@ -842,6 +854,8 @@ def load_cargo_lock(filename: str, subproject_dir: str) -> T.Optional[CargoLock]
     raw_cargolock = T.cast('raw.CargoLock', load_toml(filename))
     cargolock = CargoLock.from_raw(raw_cargolock)
     wraps = cargolock.wraps
+    # Wraps are looked up in lower case
+    git_wraps: T.Dict[str, PackageDefinition] = {}
     git_packages: T.List[T.Tuple[CargoLockPackage, PackageDefinition]] = []
     for package in cargolock.package:
         source = package.source
@@ -869,14 +883,15 @@ def load_cargo_lock(filename: str, subproject_dir: str) -> T.Optional[CargoLock]
                 package.subproject, subproject_dir, 'file', values)
         elif source.startswith('git+'):
             url, revision, directory = _parse_git_url(source)
-            wrap = wraps.get(directory)
+            wrap = git_wraps.get(directory.lower())
             if wrap is None:
-                wrap = wraps[directory] = PackageDefinition.from_values(directory, subproject_dir, 'git', {
+                wrap = PackageDefinition.from_values(directory, subproject_dir, 'git', {
                     'directory': directory,
                     'url': url,
                     'revision': revision,
                     'method': 'cargo',
                 })
+                wraps[directory] = git_wraps[directory.lower()] = wrap
             elif wrap.values.get('url') != url or wrap.values.get('revision') != revision:
                 mlog.warning(f'Cargo package {package.name} {package.version} from {source} is ignored:',
                              f'subproject directory {directory} is already used by another source.',
@@ -888,8 +903,8 @@ def load_cargo_lock(filename: str, subproject_dir: str) -> T.Optional[CargoLock]
                          fatal=False)
 
     # A git repository can contain multiple packages, its wrap provides all of
-    # them. Only one wrap can provide a name, the others can still be found by
-    # their git URL. Names are looked up in lower case.
+    # them. Only one wrap can provide a name. Generated targets link using that
+    # name, so using the same crate from multiple sources is not supported.
     provided = {name for wrap in wraps.values() for name in wrap.provided_deps}
     for package, wrap in git_packages:
         name = package.subproject.lower()
