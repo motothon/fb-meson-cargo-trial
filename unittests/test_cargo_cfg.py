@@ -31,6 +31,10 @@ class CargoCfgParseTest(unittest.TestCase):
             ('unix', UNIX),
             ('target_arch = "x86_64"', X86_64),
             ('target_env=""', cfg.Equal(cfg.Identifier('target_env'), cfg.String(''))),
+            # Separators and keywords inside of a string are part of it
+            ('feature = "a b=(c),d"', cfg.Equal(cfg.Identifier('feature'), cfg.String('a b=(c),d'))),
+            ('any(feature = "any", unix)',
+             cfg.Any([cfg.Equal(cfg.Identifier('feature'), cfg.String('any')), UNIX])),
             ('cfg(unix)', UNIX),
             ('not(windows)', cfg.Not(WINDOWS)),
             ('all(unix)', cfg.All([UNIX])),
@@ -65,6 +69,8 @@ class CargoCfgParseTest(unittest.TestCase):
             ('cfg(unix))', AssertionError),
             ('"unix"', MesonBugException),
             ('= "unix"', MesonBugException),
+            ('unix "', MesonBugException),
+            ('target_arch = "x86_64', MesonBugException),
             ('any(,)', MesonBugException),
             ('not()', MesonBugException),
         ]

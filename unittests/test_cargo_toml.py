@@ -84,6 +84,12 @@ class TomlLibraryTest(TomlTestBase):
         with self.assertRaises(toml.tomllib.TOMLDecodeError):
             load_toml(self.write('[package\nname = "foo"'))
 
+    def test_not_utf8(self) -> None:
+        path = self.dir / 'Cargo.toml'
+        path.write_bytes('name = "é"'.encode('latin-1'))
+        with self.assertRaises(UnicodeDecodeError):
+            load_toml(str(path))
+
     def test_file_errors(self) -> None:
         self.check_file_errors()
 
