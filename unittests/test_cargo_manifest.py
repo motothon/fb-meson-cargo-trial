@@ -44,7 +44,9 @@ class DependencyTest(unittest.TestCase):
         self.assertEqual(Dependency.from_raw('foo', {'path': '../foo'}).meson_version, [])
 
     def test_meson_version(self) -> None:
-        for ver, expected in [('1.2.3', ['>= 1.2.3', '< 2.0.0']),
+        for ver, expected in [('1.2.3', ['>= 1.2.3', '< 2']),
+                              ('1.0', ['>= 1.0', '< 2']),
+                              ('0', ['< 1']),
                               ('~1.2.3', ['>= 1.2.3', '< 1.3.0']),
                               ('>=1.0, <1.5', ['>= 1.0', '< 1.5'])]:
             with self.subTest(version=ver):
