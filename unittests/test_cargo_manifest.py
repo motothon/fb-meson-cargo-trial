@@ -44,13 +44,12 @@ class DependencyTest(unittest.TestCase):
         self.assertEqual(Dependency.from_raw('foo', {'path': '../foo'}).meson_version, [])
 
     def test_meson_version(self) -> None:
-        for ver, expected in [('1.2.3', ['>= 1.2.3', '< 2']),
-                              ('~1.2.3', ['>= 1.2.3', '< 1.3']),
+        for ver, expected in [('1.2.3', ['>= 1.2.3', '< 2.0.0']),
+                              ('~1.2.3', ['>= 1.2.3', '< 1.3.0']),
                               ('>=1.0, <1.5', ['>= 1.0', '< 1.5'])]:
             with self.subTest(version=ver):
                 dep = Dependency.from_raw('foo', ver)
-                self.assertEqual([v.replace(' ', '') for v in dep.meson_version],
-                                 [v.replace(' ', '') for v in expected])
+                self.assertEqual(dep.meson_version, expected)
 
     def test_api_from_constraints(self) -> None:
         self.assertEqual(Dependency.from_raw('foo', '1.2.3').api, '1')
@@ -70,7 +69,7 @@ class DependencyTest(unittest.TestCase):
         ws = Workspace(dependencies={'alias': {'package': 'real', 'version': '>=1.4'}})
         dep = Dependency.from_raw('alias', {'workspace': True}, 'member', ws)
         self.assertEqual(dep.package, 'real')
-        self.assertEqual([v.replace(' ', '') for v in dep.meson_version], ['>=1.4'])
+        self.assertEqual(dep.meson_version, ['>= 1.4'])
 
 
 class LintTest(unittest.TestCase):

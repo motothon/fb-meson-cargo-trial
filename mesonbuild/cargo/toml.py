@@ -27,21 +27,28 @@ else:
     # have access to the `Environment` for that in this module.
     toml2json = shutil.which('toml2json')
 
+
 class TomlImplementationMissing(MesonException):
     pass
 
 
+def load_toml(filename: str) -> T.Dict[str, object]:
+    """Load a TOML file with the library or, if there is none, with toml2json.
 
+    :param filename: The path of the file
+    :return: The content of the file
+    """
+    if tomllib:
+        with open(filename, 'rb') as f:
+            return T.cast('T.Dict[str, object]', tomllib.load(f))
 
+    if toml2json is None:
+        raise TomlImplementationMissing('Could not find an implementation of tomllib, nor toml2json')
 
-
-
-
-
-
-
-
-
-
-
-
+    # Report a missing or unreadable file in the same way as above
+    with open(filename, 'rb'):
+        pass
+    p, out, err = Popen_safe([toml2json, filename])
+    if p.returncode != 0:
+        raise MesonException(f'toml2json failed to decode {filename}: {err.strip()}')
+    return T.cast('T.Dict[str, object]', json.loads(out))
