@@ -77,6 +77,23 @@ class CargoVersionConvertTest(unittest.TestCase):
             ('0.0.*', ['>= 0.0', '< 0.1']),
             # Matches everything, so there is nothing to constrain
             ('*', []),
+            ('x', []),
+            # Cargo also accepts x and X
+            ('1.x', ['>= 1', '< 2']),
+            ('1.2.X', ['>= 1.2', '< 1.3']),
+        ])
+
+    def test_wildcard_with_operator(self) -> None:
+        self.check([
+            ('^1.*', ['>= 1', '< 2']),
+            ('^1.2.*', ['>= 1.2', '< 2.0']),
+            ('^0.0.*', ['>= 0.0', '< 0.1']),
+            ('~1.*', ['>= 1', '< 2']),
+            ('~1.2.*', ['>= 1.2', '< 1.3']),
+            ('=1.*', ['>= 1', '< 2']),
+            ('= 1.2.*', ['>= 1.2', '< 1.3']),
+            ('>=1.*', ['>= 1']),
+            ('<1.2.*', ['< 1.2']),
         ])
 
     def test_caret(self) -> None:
@@ -108,10 +125,13 @@ class CargoVersionConvertTest(unittest.TestCase):
 
     def test_prerelease_and_metadata(self) -> None:
         self.check([
-            ('1.2.3-beta.1', ['>= 1.2.3-beta.1', '< 2.0.0']),
-            ('^0.0.3-rc.1', ['>= 0.0.3-rc.1', '< 0.0.4']),
-            ('~1.2.3-beta.1', ['>= 1.2.3-beta.1', '< 1.3.0']),
-            ('>=1.0.0-alpha', ['>= 1.0.0-alpha']),
+            # Meson sorts 1.0.0 before 1.0.0-rc.1, so a pre-release as lower
+            # bound would exclude the release itself.
+            ('1.2.3-beta.1', ['>= 1.2.3', '< 2.0.0']),
+            ('^0.0.3-rc.1', ['>= 0.0.3', '< 0.0.4']),
+            ('~1.2.3-beta.1', ['>= 1.2.3', '< 1.3.0']),
+            ('>=1.0.0-alpha', ['>= 1.0.0']),
+            ('=1.0.0-rc.1', ['= 1.0.0-rc.1']),
             # Cargo ignores build metadata in requirements...
             ('0.9.8+spec-1.1.0', ['>= 0.9.8', '< 0.10.0']),
             # ... but an exact version, e.g. taken from Cargo.lock, has to
@@ -129,6 +149,10 @@ class CargoVersionConvertTest(unittest.TestCase):
             ('~1.2.3', ['1.2.3', '1.2.9'], ['1.2.2', '1.3.0']),
             ('1.2.*', ['1.2.0', '1.2.9'], ['1.1.9', '1.3.0']),
             ('*', ['0.0.1', '5.0.0'], []),
+            ('^1.2.*', ['1.2.0', '1.9.0'], ['1.1.0', '2.0.0']),
+            ('=1.2.*', ['1.2.0', '1.2.5'], ['1.1.0', '1.3.0']),
+            ('1.0.0-rc.1', ['1.0.0-rc.1', '1.0.0', '1.1.0'], ['0.9.0', '2.0.0']),
+            ('>=1.0.0-rc.1', ['1.0.0-rc.1', '1.0.0'], ['0.9.0']),
             ('=0.9.8+spec-1.1.0', ['0.9.8+spec-1.1.0'], ['0.9.9']),
         ]
         for ver, good, bad in cases:

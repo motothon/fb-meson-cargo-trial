@@ -7,6 +7,14 @@ from __future__ import annotations
 import re
 import typing as T
 
+# Trailing wildcard components, or a lone wildcard
+_WILDCARD_RE = re.compile(r'(^|\.)[*xX](\.[*xX])*$')
+
+
+def _release(version: str) -> str:
+    """Remove pre-release and build metadata, both may contain dots."""
+    return re.split(r'[-+]', version, maxsplit=1)[0]
+
 
 def api(version: str) -> str:
     """Get the part of a version that Cargo uses to determine compatibility.
@@ -14,8 +22,7 @@ def api(version: str) -> str:
     :param version: A semantic version, possibly without minor and patch
     :return: The major version, `0.minor` if major is 0, or `0` if both are 0
     """
-    # Build metadata and pre-release may themselves contain dots
-    parts = re.split(r'[-+]', version, maxsplit=1)[0].split('.')
+    parts = _release(version).split('.')
     if parts[0] != '0':
         return parts[0]
     if len(parts) > 1 and parts[1] != '0':
@@ -29,14 +36,16 @@ def _range(ver: str, bump: T.Optional[int] = None) -> T.List[str]:
     The upper bound has as many components as the version itself. Meson sorts
     `2.0` before `2.0.0`, so padding it would let `2.0` satisfy `1`.
 
+    A pre-release is dropped from the lower bound, because Meson sorts `1.0.0`
+    before `1.0.0-rc.1` and would reject the release.
+
     :param ver: The minimum version
     :param bump: The index of the component that must not change. By default
         that is the leftmost non-zero one, or the last one if all are zero
     :return: The lower and the upper bound
     """
-    # Cargo ignores build metadata in requirements
-    ver = ver.split('+', 1)[0]
-    parts = [int(p) for p in ver.split('-', 1)[0].split('.')]
+    ver = _release(ver)
+    parts = [int(p) for p in ver.split('.')]
     last = len(parts) - 1
     if bump is None:
         bump = next((i for i, p in enumerate(parts) if p != 0), last)
@@ -57,17 +66,27 @@ def convert(cargo_ver: str) -> T.List[str]:
         if not ver:
             continue
 
-        op = next((o for o in ('>=', '<=', '>', '<', '=') if ver.startswith(o)), None)
-        if op:
-            out.append(f'{op} {ver[len(op):].strip()}')
+        ver, wildcards = _WILDCARD_RE.subn('', ver)
+        if not ver:
+            # A lone `*` accepts any version
+            continue
+
+        op = next((o for o in ('>=', '<=', '>', '<', '=') if ver.startswith(o)), '')
+        ver = ver[len(op):].strip()
+        if op == '=' and wildcards:
+            out.extend(_range(ver, 1))
+        elif op == '>=':
+            # See _range() for why the pre-release has to go
+            out.append(f'>= {_release(ver)}')
+        elif op:
+            out.append(f'{op} {ver}')
         elif ver.startswith('~'):
             out.extend(_range(ver[1:].strip(), 1))
-        elif ver.endswith('*'):
-            ver = ver.rstrip('.*')
-            # A lone `*` accepts any version
-            if ver:
-                out.extend(_range(ver, 1))
+        elif ver.startswith('^'):
+            out.extend(_range(ver[1:].strip()))
+        elif wildcards:
+            out.extend(_range(ver, 1))
         else:
-            # A version without operator is a caret requirement
-            out.extend(_range(ver.lstrip('^').strip()))
+            # A bare version is a caret requirement
+            out.extend(_range(ver))
     return out
