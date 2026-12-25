@@ -1,1 +1,2 @@
 date	project	task	rounds	fp_count	fn_count	cause_tag	stage	action_tier	summary
+2026-12-25	fb-meson-cargo-trial	Wave1 version/toml/cfg (PR 1)	2	0	1	boundary-edge	verifier	Tier1	演算子付きワイルドカードとプレリリース指定はreviewer、cfg文字列内の区切り文字はverifierで発覚。マスク外の既存lexer/_parseも原因で、境界値テストを追加。並行スレッドと同じファイルの変更は着手時に分担を決める
