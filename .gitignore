@@ -33,3 +33,6 @@ packagecache
 
 *.pyc
 /*venv*
+
+# mutation testing working copy
+/mutants/

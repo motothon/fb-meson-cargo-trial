@@ -56,19 +56,32 @@ jobs:
           echo "exit_code=$status" >> "$GITHUB_OUTPUT"
           exit "$status"
 
-      - name: Mutation testing (lightweight)
+      # The settings are in the [mutmut] section of setup.cfg. mutmut exits with 0
+      # when mutants survive, so another exit code means that the tool did not
+      # finish. The score is informational and is not checked.
+      - name: Mutation testing
         id: mutmut
         continue-on-error: true
-        if: matrix.python-version == '3.11'
+        if: matrix.python-version == '3.11' && steps.pytest.outputs.exit_code == '0'
         run: |
-          mkdir -p artifacts
-          pip install mutmut
           set +e
-          timeout 180 mutmut run --paths-to-mutate mesonbuild/cargo/ \
-            --runner "python -m pytest -q unittests/optiontests.py unittests/failuretests.py unittests/datatests.py unittests/taptests.py" \
-            > artifacts/mutmut.log 2>&1
-          echo "exit_code=$?" >> "$GITHUB_OUTPUT"
-          mutmut results > artifacts/mutmut-results.txt 2>&1 || true
+          { pip install -q "mutmut==3.10.0" && timeout 900 mutmut run; } > artifacts/mutmut.log 2>&1
+          status=$?
+          mutmut results > artifacts/mutmut-results.txt 2>&1
+          mutmut export-cicd-stats
+          stats=mutants/mutmut-cicd-stats.json
+          if [ -f "$stats" ]; then
+            cp "$stats" artifacts/
+          elif [ "$status" -eq 0 ]; then
+            echo "mutmut finished without statistics" | tee -a artifacts/mutmut.log
+            status=1
+          fi
+          if [ "$status" -eq 0 ] && grep -q ': not checked$' artifacts/mutmut-results.txt; then
+            echo "mutmut finished but left mutants unchecked" | tee -a artifacts/mutmut.log
+            status=1
+          fi
+          echo "exit_code=$status" >> "$GITHUB_OUTPUT"
+          exit "$status"
 
       - name: Job summary
         if: always()
@@ -111,17 +124,38 @@ jobs:
             echo "### 変異テスト"
             if [ "${{ matrix.python-version }}" != "3.11" ]; then
               echo "- この Python では実行しない（3.11 のみ）"
-            elif [ -s artifacts/mutmut-results.txt ]; then
+            elif [ "${{ steps.mutmut.outcome }}" = "skipped" ]; then
+              echo "- pytest が失敗したため実行していない"
+            elif [ "${{ steps.mutmut.outcome }}" != "success" ]; then
+              echo "- **mutmut を完了できなかった** (exit code: ${{ steps.mutmut.outputs.exit_code }}、124 は時間切れ)。スコアなし。ログ末尾:"
               echo '```'
-              head -n 40 artifacts/mutmut-results.txt
-              echo '```'
-            elif [ -f artifacts/mutmut.log ]; then
-              echo "- mutmut は結果ファイルを出せなかった。ログ末尾:"
-              echo '```'
-              tail -n 30 artifacts/mutmut.log
+              tail -n 30 artifacts/mutmut.log | tr '\r' '\n' | tail -n 30
+              echo
               echo '```'
             else
-              echo "- 変異テスト未実行"
+              python - <<'PY'
+          import json
+          with open("artifacts/mutmut-cicd-stats.json", encoding="utf-8") as f:
+              s = json.load(f)
+          total = s.pop("total")
+          s["not_checked"] = total - sum(s.values())
+          tested = total - s["no_tests"] - s["skipped"] - s["not_checked"]
+          detected = s["killed"] + s["timeout"]
+          print("- スコアは参考値（合格条件ではない）")
+          if tested:
+              print(f"- テストが実行する変異の検出率: {detected}/{tested} ({detected / tested:.1%})")
+          print(f"- 変異の総数: {total}")
+          print()
+          print("| 結果 | 件数 |")
+          print("| --- | ---: |")
+          for name, count in s.items():
+              print(f"| {name} | {count} |")
+          PY
+              echo
+              echo "生き残った変異（先頭 40 件。全件は Artifacts の mutmut-results.txt）:"
+              echo '```'
+              grep ': survived$' artifacts/mutmut-results.txt | head -n 40
+              echo '```'
             fi
             if [ -f artifacts/pytest.log ] && grep -qE "FAILED|ERROR" artifacts/pytest.log; then
               echo
@@ -210,3 +244,9 @@ jobs:
       - name: Fail if pytest failed
         if: steps.pytest.outputs.exit_code != '0'
         run: exit 1
+
+      - name: Fail if mutation testing could not run
+        if: ${{ !cancelled() && steps.mutmut.outcome == 'failure' }}
+        run: |
+          echo "::error::mutmut did not finish (exit code: ${{ steps.mutmut.outputs.exit_code }}). See mutmut.log in the artifacts."
+          exit 1
