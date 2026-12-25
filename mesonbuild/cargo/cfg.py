@@ -57,10 +57,13 @@ def lexer(raw: str) -> _LEX_STREAM:
     start: int = 0
     is_string: bool = False
     for i, s in enumerate(raw):
+        if is_string and s != '"':
+            # Separators have no meaning inside of a string
+            continue
         if s.isspace() or s in {')', '(', ',', '=', '"'}:
             val = raw[start:i]
             start = i + 1
-            if s == '"' and is_string:
+            if is_string:
                 yield (TokenType.STRING, val)
                 is_string = False
                 continue
@@ -85,6 +88,8 @@ def lexer(raw: str) -> _LEX_STREAM:
                 yield (TokenType.EQUAL, None)
             elif s == '"':
                 is_string = True
+    if is_string:
+        raise MesonBugException(f'Unterminated string in Cargo cfg: {raw}')
     val = raw[start:]
     if val:
         # This should always be an identifier
